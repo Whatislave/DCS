@@ -36,8 +36,14 @@
     RETI
     .org INT_VECTORS_SIZE
 
-    ; Default const for response in USART
+Reset:
+    OUTI SPL, low(RAMEND) ;  Младший байт и Старщий байт завершения озу
+    OUTI SPH, high(RAMEND)
 
+Main:
+    RJMP Main
+
+    ; Default const for response in USART
     TIMER1_STR_DEF: .db "ping", 0x0D, 0x0A, 0, 0 ; в константу записано строка в ASCII, затем символ возврата к началу строк
                                              ; затем символ новой строки и в конце 2х байтовый ноль для определния конце чтения строки
     TIMER2_STR_DEF: .db "pong", 0x0D, 0x0A, 0, 0 ;
