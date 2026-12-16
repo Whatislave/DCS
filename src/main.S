@@ -52,11 +52,24 @@ check_period TIMER2_INTERVAL
         .set divisor_b, remainder
     .endif
 .endr
-.if divisor_a < (size1 + size2) * BYTE_CYCLES
+.set required_bytes, size1 + size2
+#ifndef TIMERS_ONLY
+.equ REPLY_SIZE, 3
+.equ APPLY, 1
+.equ REJECT, 2
+.if TIMER1_INTERVAL == TIMER2_INTERVAL
+    .set required_bytes, required_bytes + REPLY_SIZE
+.endif
+    .space CFG_SIZE     // inactive config, swapped at a line boundary
+accepted: .ascii "+\r\n"
+rejected: .ascii "!\r\n"
+#endif
+.if divisor_a < required_bytes * BYTE_CYCLES
     .error "USART timer windows overlap"
 .endif
 
-// Only the ISR writes r2..r19 and Z after sei.
+// Only the ISR writes r2..r19 (except r11) and Z after sei.
+// r11 = one-byte mailbox, published by main and cleared by the ISR.
 // r2:r5, r6:r9 = cycles to next start, r10 = saved SREG
 // r12:r13 = next TX address, r14 = bytes left, r15 = config offset
 // r16..r19 = scratch, r1 = permanent zero.
@@ -95,6 +108,7 @@ main:
     ldi r16, (1<<TXEN) | (1<<RXEN)
     out UCSRB, r16
 
+    clr r11
     clr r14
     clr r15
     restart
@@ -117,8 +131,12 @@ main:
     ldi r16, (1<<WGM12) | (1<<CS10)
     out TCCR1B, r16
     sei
+#ifdef TIMERS_ONLY
 idle:
     rjmp idle
+#else
+    rjmp commands
+#endif
 
 .global TIMER1_COMPA_vect
 TIMER1_COMPA_vect:
@@ -144,9 +162,23 @@ tx_pad:
 tx_write:
     out UDR, r16
     dec r14
-    brne one_byte
+    breq schedule
+    rjmp one_byte
 
 schedule:
+#ifndef TIMERS_ONLY
+    mov r16, r11
+    cpi r16, APPLY
+    brne choose_step
+    // Swap only between lines, including when the old deadline is close.
+    ldi r16, CFG_SIZE
+    eor r15, r16
+    restart
+    ldi r16, lo8(accepted)
+    ldi r17, hi8(accepted)
+    rjmp reply
+choose_step:
+#endif
     // Never leave a remainder shorter than one frame. Extend only the
     // last idle step before a deadline, to [BYTE_CYCLES, 2*BYTE_CYCLES).
     movw r16, r2
@@ -159,6 +191,27 @@ schedule:
     movw r16, r6
     movw r18, r8
 1:
+#ifndef TIMERS_ONLY
+    tst r11
+    breq no_reply
+    // The first reply byte goes out one step from now. Never delay a
+    // timer to make room for a negative acknowledgement.
+    cpi r16, lo8((REPLY_SIZE+1)*BYTE_CYCLES)
+    ldi ZL, hi8((REPLY_SIZE+1)*BYTE_CYCLES)
+    cpc r17, ZL
+    cpc r18, r1
+    cpc r19, r1
+    brlo no_reply
+    ldi r16, lo8(rejected)
+    ldi r17, hi8(rejected)
+reply:
+    movw r12, r16
+    ldi r16, REPLY_SIZE
+    mov r14, r16
+    clr r11
+    rjmp one_byte
+no_reply:
+#endif
     or r18, r19
     brne one_byte
     cpi r16, lo8(2*BYTE_CYCLES)
@@ -175,6 +228,11 @@ set_step:
     out OCR1AH, r19
     out OCR1AL, r18
     rcall advance
+#ifndef TIMERS_ONLY
+    // One extended step spans less than two frames. Drain both RX slots.
+    rcall receive
+    rcall receive
+#endif
     out SREG, r10
     reti
 
@@ -204,3 +262,7 @@ advance:
     movw r12, ZL
 2:
     ret
+
+#ifndef TIMERS_ONLY
+#include "commands.inc"
+#endif

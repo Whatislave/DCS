@@ -19,6 +19,9 @@ function loadHex(env) {
 function board(env) {
   const cpu = new CPU(loadHex(env), 1024);
   const tx = [];
+  const rx = [];
+  cpu.readHooks[0x2b] = () => 0x20 | (rx.length ? 0x80 | rx[0].status : 0);
+  cpu.readHooks[0x2c] = () => rx.shift().byte;
   let epoch, tick, next = Infinity, worst = 0;
   cpu.writeHooks[0x4e] = value => { // TCCR1B
     if (!value) return;
@@ -60,7 +63,15 @@ function board(env) {
     }
     assert(worst < 320);
   }
-  return { run, tx, worst: () => worst };
+  function send(text, damaged = -1) {
+    for (const [i, byte] of Buffer.from(text).entries()) {
+      run(320);
+      assert(rx.length < 2);
+      rx.push({byte, status: i === damaged ? 0x10 : 0});
+    }
+  }
+  const output = () => Buffer.from(tx.map(t => t.byte)).toString();
+  return { run, send, tx, output, worst: () => worst };
 }
 
 const fast = board('minimum');
@@ -72,3 +83,62 @@ for (const [i, {time, byte}] of fast.tx.entries()) {
   assert.equal(time, 3840 + 27 + i * 320);
 }
 console.log('minimum:', fast.tx.length, 'bytes at 320 cycles/byte, max ISR', fast.worst());
+
+const demo = board('ATmega8');
+demo.run(16010000);
+assert.equal(demo.output(), 'ping\r\nping\r\npong\r\n');
+assert.deepEqual([0, 6, 12].map(i => demo.tx[i].time), [8000027, 16000027, 16001947]);
+
+function command(b, line, expected = '+', damaged = -1) {
+  const before = b.tx.length;
+  b.send(line + '\n', damaged);
+  b.run(30000);
+  const output = b.output().slice(before);
+  const replies = [...output.matchAll(/[+!]\r\n/g)];
+  assert.deepEqual(replies.map(m => m[0][0]), [expected], line + ' -> ' + JSON.stringify(output));
+  return before + replies[0].index;
+}
+
+const b = board('ATmega8');
+b.run(5000);
+command(b, 'T1 4000000');
+command(b, 'T2 8000000\r');
+command(b, 'R');
+command(b, 'T 3840 3840', '!');
+command(b, 'T 3840 7680');
+command(b, 'T 4800 4800');
+command(b, 'T2 4804', '!');
+command(b, 'T 4796 4796', '!');
+command(b, 'S1 longer', '!');
+command(b, 'S2 test');
+command(b, 'S1 abc');
+command(b, 'S2 A B');
+const ack = command(b, 'T 4804 4804');
+const anchor = b.tx[ack].time - 320;
+for (const invalid of ['T1 0', 'T1 -4', 'T1 2147483648', 'T2 4294972100',
+    'T 4805 4805', 'T 4804 4808', 'S1 ', 'S1 ' + 'x'.repeat(33), 'R!', 'T1 4804x',
+    'T1 4804 ', 'R\rR', '', 'unknown']) {
+  command(b, invalid, '!');
+}
+command(b, 'S1 BAD', '!', 4); // framing error
+const stream = b.output();
+const lines = [...stream.slice(ack).matchAll(/(abc|A B|!|\+)\r\n/g)];
+let next = 1;
+let second = false;
+let pos = ack;
+for (const match of lines) {
+  assert.equal(ack + match.index, pos);
+  for (let i = 1; i < match[0].length; i++) {
+    assert.equal(b.tx[pos+i].time - b.tx[pos].time, i * 320);
+  }
+  if (match[1].length > 1) {
+    assert.equal(match[1], second ? 'A B' : 'abc');
+    assert.equal(b.tx[pos].time, anchor + next * 4804 + (second ? 1600 : 0));
+    if (second) next++;
+    second = !second;
+  }
+  pos += match[0].length;
+}
+assert(next > 90);
+assert(stream.length - pos < 5);
+console.log('commands:', next - 1, 'intact periods during rejected changes, max ISR', b.worst());
