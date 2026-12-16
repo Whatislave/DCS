@@ -2,8 +2,7 @@
 // Only CTC at clk/1 and register-level USART events are modelled.
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
-const { CPU, avrInstruction, avrInterrupt } = fs.existsSync('.pio/testdeps/avr8js')
-  ? require('../.pio/testdeps/avr8js') : require('avr8js');
+const { CPU, avrInstruction, avrInterrupt } = require('../.pio/node_modules/avr8js');
 
 function loadHex(env) {
   const flash = new Uint8Array(8192);
