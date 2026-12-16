@@ -115,7 +115,10 @@ main:
     out TCCR1B, r1
     out TCCR1A, r1
     out TCNT1H, r1
-    out TCNT1L, r1
+    // Advance the very first compare by the fixed TX path length. From
+    // the TCNT1L sample to OUT: 7 + (16 - sample) + 4 cycles.
+    ldi r16, 27
+    out TCNT1L, r16
     ldi r16, hi8(BYTE_CYCLES-1)
     out OCR1AH, r16
     ldi r16, lo8(BYTE_CYCLES-1)

@@ -1,6 +1,7 @@
 #pragma once
 
-// Periods in CPU cycles, not milliseconds. Strings exclude the final CR LF.
+// Periods are CPU cycles in multiples of four. See README.md for the GCD
+// constraint. Text constants contain 1..32 bytes, excluding the final CR LF.
 #ifndef TIMER1_INTERVAL
 #define TIMER1_INTERVAL 8000000
 #endif
