@@ -32,6 +32,30 @@ msg2:
     .equ size2, . - msg2
     .space MAX_TEXT + 2 - size2
 
+// Verify the same non-overlap condition as the runtime validator.
+.if size1 < 3 || size2 < 3 || size1 > MAX_TEXT+2 || size2 > MAX_TEXT+2
+    .error "Timer text must contain 1..32 bytes"
+.endif
+.macro check_period period
+    .if (\period) < 4 || (\period) > MAX_PERIOD || ((\period) & 3)
+        .error "Period must be positive, signed 31-bit and divisible by 4"
+    .endif
+.endm
+check_period TIMER1_INTERVAL
+check_period TIMER2_INTERVAL
+.set divisor_a, TIMER1_INTERVAL
+.set divisor_b, TIMER2_INTERVAL
+.rept 48
+    .if divisor_b
+        .set remainder, divisor_a % divisor_b
+        .set divisor_a, divisor_b
+        .set divisor_b, remainder
+    .endif
+.endr
+.if divisor_a < (size1 + size2) * BYTE_CYCLES
+    .error "USART timer windows overlap"
+.endif
+
 // Only the ISR writes r2..r19 and Z after sei.
 // r2:r5, r6:r9 = cycles to next start, r10 = saved SREG
 // r12:r13 = next TX address, r14 = bytes left, r15 = config offset
@@ -101,9 +125,23 @@ TIMER1_COMPA_vect:
     in r10, SREG
     tst r14
     breq schedule
+    // At clk/1 TCNT1L measures time since CTC reset, including the tail
+    // of the interrupted instruction. Skip one NOP per elapsed cycle.
+    // 4 for entry + 2 for RJMP + <=3 extra + 3 here, safely below 16.
+    in r16, TCNT1L
+    ldi ZL, lo8(pm(tx_pad))
+    ldi ZH, hi8(pm(tx_pad))
+    add ZL, r16
+    adc ZH, r1
+    ijmp
+tx_pad:
+    .rept 16
+    nop
+    .endr
     movw ZL, r12
     ld r16, Z+
     movw r12, ZL
+tx_write:
     out UDR, r16
     dec r14
     brne one_byte
