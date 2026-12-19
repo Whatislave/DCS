@@ -1,5 +1,5 @@
-// Execute the built HEX with AVR8js' CPU and a small ATmega8 I/O model.
-// Only CTC at clk/1 and register-level USART events are modelled.
+// Проверка обеих прошивок в AVR8js.
+// Модель Timer1 в режиме CTC без делителя и регистров USART.
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const { CPU, avrInstruction, avrInterrupt } = require('../.pio/node_modules/avr8js');
@@ -56,7 +56,7 @@ function board(env) {
         tick = next;
         next += cpu.dataView.getUint16(0x4a, true) + 1;
         avrInterrupt(cpu, 6);
-        cpu.cycles += 2; // avrInterrupt charges 2 of the 4 entry cycles
+        cpu.cycles += 2; // avrInterrupt учитывает два из четырёх тактов входа.
       }
       const reti = cpu.progMem[cpu.pc] === 0x9518;
       avrInstruction(cpu);
@@ -83,7 +83,7 @@ for (const [i, {time, byte}] of fast.tx.entries()) {
   assert.equal(byte, bytes[i % bytes.length]);
   assert.equal(time, 3840 + i * 320);
 }
-console.log('minimum:', fast.tx.length, 'bytes at 320 cycles/byte, max ISR', fast.worst());
+console.log('Минимум —', fast.tx.length, 'байт по 320 тактов. Максимум тактов в обработчике —', fast.worst());
 
 const demo = board('ATmega8');
 demo.run(16010000);
@@ -122,7 +122,7 @@ for (const invalid of ['T1 0', 'T1 -4', 'T1 2147483648', 'T2 4294972100',
     'T1 4804 ', 'R\rR', '', 'unknown']) {
   command(b, invalid, '!');
 }
-command(b, 'S1 BAD', '!', 4); // framing error
+command(b, 'S1 BAD', '!', 4); // Ошибка кадра.
 const stream = b.output();
 const lines = [...stream.slice(ack).matchAll(/(abc|A B|!|\+)\r\n/g)];
 let next = 1;
@@ -143,10 +143,10 @@ for (const match of lines) {
 }
 assert(next > 90);
 assert(stream.length - pos < 5);
-console.log('commands:', next - 1, 'intact periods during rejected changes, max ISR', b.worst());
+console.log('Ошибочные команды —', next - 1, 'периодов без сдвига. Максимум тактов в обработчике —', b.worst());
 
-// Exact minimum including command replies. Repeated changes arrive while
-// the UART is busy. No accepted change may cut a line in two.
+// Минимальные периоды с командами.
+// Смена настроек не должна прерывать строку.
 const busy = board('ATmega8');
 busy.run(5000);
 const start = command(busy, 'T 4800 4800');
@@ -163,7 +163,7 @@ for (const line of result.slice(0, -1)) {
 }
 assert(busy.output().includes('PING\r\nPONG\r\n'));
 
-// 32-byte payloads and unequal periods that are not whole frames.
+// Тексты по 32 байта. Периоды некратны длительности кадра.
 const long = board('ATmega8');
 long.run(5000);
 const aText = 'a'.repeat(32), bText = 'b'.repeat(32);
@@ -184,7 +184,7 @@ for (const [period, phase, text] of [[43528, 0, aText], [65292, 10880, bText]]) 
 }
 assert.deepEqual(long.tx.slice(pair+3), expected.sort((a, b) => a.time - b.time));
 
-// Compare the firmware's binary GCD to a separate Euclidean implementation.
+// Сверка двоичного НОД с алгоритмом Евклида.
 const limits = board('ATmega8');
 limits.run(5000);
 function accepts(x, y) {
@@ -199,5 +199,5 @@ for (let i = 0; i < 80; i++) {
   pairs.push([step, 2 * step], [step * 99991, step * 131071], [step * 99991, step * 131071 + 4]);
 }
 for (const [x, y] of pairs) command(limits, 'T ' + x + ' ' + y, accepts(x, y) ? '+' : '!');
-console.log('boundaries:', pairs.length, 'period pairs,', expected.length, 'long-message bytes, max ISR',
+console.log('Граничные значения —', pairs.length, 'пар периодов,', expected.length, 'байт длинных строк. Максимум тактов в обработчике —',
   Math.max(limits.worst(), long.worst(), busy.worst()));

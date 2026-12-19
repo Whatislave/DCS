@@ -1,7 +1,7 @@
 #pragma once
 
-// Periods are CPU cycles in multiples of four. See README.md for the GCD
-// constraint. Text constants contain 1..32 bytes, excluding the final CR LF.
+// Периоды в тактах, кратные четырём.
+// Текст от 1 до 32 байт без CR и LF.
 #ifndef TIMER1_INTERVAL
 #define TIMER1_INTERVAL 8000000
 #endif

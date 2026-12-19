@@ -1,5 +1,4 @@
-// Input: Y points to the candidate bank. Timers keep running from the
-// active bank throughout validation, including the worst-case GCD loop.
+// Y указывает на новые настройки. Таймеры работают с прежними.
 validate:
     ldd r24, Y+LEN1
     rcall byte_time
@@ -26,8 +25,8 @@ validate:
     cpc r22, r26
     cpc r23, r27
     brne unequal
-    // Equal periods fill the same two windows every time. Reserve a
-    // negative reply. Unequal periods leave a whole unused window.
+    // При равных периодах нужен резерв для ответа об ошибке.
+    // При разных периодах освобождается целое окно передачи.
     ldi r24, REPLY_SIZE
     rjmp check_windows
 unequal:
@@ -50,9 +49,9 @@ publish:
     mov r11, r20
     rjmp commands
 
-// r25:r24 = r24 * 320 = r24 * 5 * 64, at most 71 bytes.
+// Время передачи до 71 байта в тактах. r25:r24 = r24 × 320.
 #if BYTE_CYCLES != 320
-#error "Update byte_time and USART divider together"
+#error "Согласуйте byte_time с делителем USART"
 #endif
 byte_time:
     mov r0, r24
@@ -69,9 +68,8 @@ byte_time:
     .endr
     ret
 
-// Binary GCD (Stein). Positive 32-bit inputs A=r23:r20, B=r27:r24.
-// Strip shared powers of two, then reduce the larger odd operand.
-// Unlike repeated subtraction, a large ratio does not stall the parser.
+// Двоичный НОД по Штейну. Входы — r23:r20 и r27:r24.
+// Сначала выделяем общую степень двойки, затем уменьшаем больший операнд.
 gcd:
     clr r0
 reduce:

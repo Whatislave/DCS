@@ -1,13 +1,13 @@
-// ATmega8, GNU AVR assembler. The CRT supplies reset, stack and SRAM init.
+// Стартовый код настраивает стек и SRAM.
 #define __SFR_OFFSET 0
 #include <avr/io.h>
 #include "timers.h"
 
 #if F_CPU != 16000000L
-#error "Timing and USART require a 16 MHz CPU"
+#error "Требуется частота 16 МГц"
 #endif
 
-// Configuration layout. first2 is a one-off delay, subsequent periods use p2.
+// FIRST2 задаёт первый запуск T2. Далее действует P2.
 .equ P1,     0
 .equ P2,     4
 .equ FIRST2, 8
@@ -32,13 +32,13 @@ msg2:
     .equ size2, . - msg2
     .space MAX_TEXT + 2 - size2
 
-// Verify the same non-overlap condition as the runtime validator.
+// Проверка интервалов при сборке.
 .if size1 < 3 || size2 < 3 || size1 > MAX_TEXT+2 || size2 > MAX_TEXT+2
-    .error "Timer text must contain 1..32 bytes"
+    .error "Длина текста от 1 до 32 байт"
 .endif
 .macro check_period period
     .if (\period) < 4 || (\period) > MAX_PERIOD || ((\period) & 3)
-        .error "Period must be positive, signed 31-bit and divisible by 4"
+        .error "Период от 4 до 2147483644 тактов, кратный 4"
     .endif
 .endm
 check_period TIMER1_INTERVAL
@@ -60,19 +60,19 @@ check_period TIMER2_INTERVAL
 .if TIMER1_INTERVAL == TIMER2_INTERVAL
     .set required_bytes, required_bytes + REPLY_SIZE
 .endif
-    .space CFG_SIZE     // inactive config, swapped at a line boundary
+    .space CFG_SIZE     // Резервная конфигурация.
 accepted: .ascii "+\r\n"
 rejected: .ascii "!\r\n"
 #endif
 .if divisor_a < required_bytes * BYTE_CYCLES
-    .error "USART timer windows overlap"
+    .error "Недостаточно времени для передачи по USART"
 .endif
 
-// Only the ISR writes r2..r19 (except r11) and Z after sei.
-// r11 = one-byte mailbox, published by main and cleared by the ISR.
-// r2:r5, r6:r9 = cycles to next start, r10 = saved SREG
-// r12:r13 = next TX address, r14 = bytes left, r15 = config offset
-// r16..r19 = scratch, r1 = permanent zero.
+// После SEI обработчик использует r2–r10, r12–r19 и Z.
+// r11 — запрос основной программы. Обработчик сбрасывает флаг.
+// r2–r5 и r6–r9 — остатки периодов. r10 — копия SREG.
+// r12–r13 — адрес байта, r14 — остаток строки, r15 — смещение настроек.
+// r16–r19 — временные данные. r1 всегда равен нулю.
 .macro active_config
     ldi ZL, lo8(config)
     ldi ZH, hi8(config)
@@ -115,8 +115,8 @@ main:
     out TCCR1B, r1
     out TCCR1A, r1
     out TCNT1H, r1
-    // Advance the very first compare by the fixed TX path length. From
-    // the TCNT1L sample to OUT: 7 + (16 - sample) + 4 cycles.
+    // Первое сравнение на 27 тактов раньше для компенсации задержки OUT.
+    // От чтения TCNT1L до OUT проходит 7 + (16 − TCNT1L) + 4 такта.
     ldi r16, 27
     out TCNT1L, r16
     ldi r16, hi8(BYTE_CYCLES-1)
@@ -127,7 +127,7 @@ main:
     out TIFR, r16
     ldi r16, (1<<OCIE1A)
     out TIMSK, r16
-    // Account for the initial CTC period before the first interrupt.
+    // Учёт первого периода CTC.
     ldi r16, lo8(BYTE_CYCLES)
     ldi r17, hi8(BYTE_CYCLES)
     rcall advance
@@ -146,9 +146,8 @@ TIMER1_COMPA_vect:
     in r10, SREG
     tst r14
     breq schedule
-    // At clk/1 TCNT1L measures time since CTC reset, including the tail
-    // of the interrupted instruction. Skip one NOP per elapsed cycle.
-    // 4 for entry + 2 for RJMP + <=3 extra + 3 here, safely below 16.
+    // Пропуск одного NOP за каждый такт после сброса TCNT1.
+    // До чтения TCNT1L проходит не более 12 тактов.
     in r16, TCNT1L
     ldi ZL, lo8(pm(tx_pad))
     ldi ZH, hi8(pm(tx_pad))
@@ -173,7 +172,7 @@ schedule:
     mov r16, r11
     cpi r16, APPLY
     brne choose_step
-    // Swap only between lines, including when the old deadline is close.
+    // Смена настроек между строками.
     ldi r16, CFG_SIZE
     eor r15, r16
     restart
@@ -182,8 +181,7 @@ schedule:
     rjmp reply
 choose_step:
 #endif
-    // Never leave a remainder shorter than one frame. Extend only the
-    // last idle step before a deadline, to [BYTE_CYCLES, 2*BYTE_CYCLES).
+    // Последний шаг перед передачей занимает 320–636 тактов.
     movw r16, r2
     movw r18, r4
     cp r6, r16
@@ -197,8 +195,8 @@ choose_step:
 #ifndef TIMERS_ONLY
     tst r11
     breq no_reply
-    // The first reply byte goes out one step from now. Never delay a
-    // timer to make room for a negative acknowledgement.
+    // Ответ об ошибке должен завершиться до следующей строки.
+    // Первый байт ответа уходит на следующем шаге.
     cpi r16, lo8((REPLY_SIZE+1)*BYTE_CYCLES)
     ldi ZL, hi8((REPLY_SIZE+1)*BYTE_CYCLES)
     cpc r17, ZL
@@ -232,15 +230,15 @@ set_step:
     out OCR1AL, r18
     rcall advance
 #ifndef TIMERS_ONLY
-    // One extended step spans less than two frames. Drain both RX slots.
+    // За один шаг возможен приём двух байтов.
     rcall receive
     rcall receive
 #endif
     out SREG, r10
     reti
 
-// Prepare the next interrupt's byte ahead of time. A validated schedule
-// guarantees that at most one counter reaches zero and TX is then free.
+// Подготовка байта к следующему прерыванию.
+// При допустимых периодах обнуляется не более одного счётчика.
 advance:
     sub r2, r16
     sbc r3, r17

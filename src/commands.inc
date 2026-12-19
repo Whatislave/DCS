@@ -1,5 +1,4 @@
-// Command reception. The ISR produces bytes, main consumes them.
-// Leave room for complete lines while checking a new pair of periods.
+// Обработчик пишет в кольцевой буфер, основной цикл читает.
 .equ RX_MASK, 127
 .equ MAX_LINE, MAX_TEXT + 3
 .global __do_clear_bss
@@ -20,9 +19,9 @@ receive:
     lds r18, rx_bad
     or r16, r18
     brne rx_discard
-    cpi r17, 0xff            // reserved end-of-damaged-line marker
+    cpi r17, 0xff            // Конец повреждённой строки.
     brne rx_enqueue
-    clr r17                  // parser rejects NUL
+    clr r17                  // Нулевой байт запрещён.
     rjmp rx_enqueue
 rx_discard:
     cpi r17, 10
@@ -49,15 +48,15 @@ rx_overflow:
     sts rx_bad, r16
     ret
 
-// Foreground owns r0, r20..r29 (including X and Y). No CLI, even during
-// decimal conversion or GCD. Only one configuration may be pending.
+// Основной цикл использует r0 и r20–r29. Прерывания разрешены.
+// Обработка одной команды за раз.
 commands:
     tst r11
     brne commands
     ldi XL, lo8(line)
     ldi XH, hi8(line)
-    clr r20                  // line length
-    clr r21                  // 0 = body, 1 = CR, 2 = invalid
+    clr r20                  // Длина строки.
+    clr r21                  // 0 — приём, 1 — получен CR, 2 — ошибка.
 read_byte:
     lds r22, rx_tail
     lds r23, rx_head
@@ -102,7 +101,7 @@ end_line:
     cpi r21, 2
     breq bad_command
     st X, r1
-    // Copy active to inactive. The ISR cannot swap until APPLY is posted.
+    // До APPLY обработчик использует прежние настройки.
     ldi XL, lo8(config)
     ldi XH, hi8(config)
     movw YL, XL
@@ -147,8 +146,8 @@ check_separator:
     breq set_single
     cpi r21, 'S'
     brne bad_command
-    // S1 text / S2 text. Payload may contain spaces. MAX_LINE already
-    // bounds it to MAX_TEXT bytes. Store the length including CR LF.
+    // Текст S1 и S2 допускает пробелы.
+    // Длина включает CR и LF.
     subi r20, 3
     breq bad_command
     mov r24, r20
@@ -207,8 +206,8 @@ second_period:
 reject_number:
     rjmp bad_command
 
-// Parse one unsigned decimal at X. Return r23:r20, separator in r24,
-// carry on error. Shift-and-add keeps r1 zero across interrupts.
+// X — адрес числа, r23:r20 — значение, r24 — разделитель.
+// Флаг C устанавливается при ошибке.
 number:
     clr r20
     clr r21
@@ -221,7 +220,7 @@ digit:
     cpi r24, '9'+1
     brsh number_end
     subi r24, '0'
-    // Reject values above floor(INT32_MAX/10) before multiplying.
+    // Проверка переполнения до умножения на 10.
     ldi r25, 0xcd
     cp r20, r25
     ldi r25, 0xcc
